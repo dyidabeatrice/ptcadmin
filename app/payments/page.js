@@ -12,6 +12,68 @@ function getRowColor(session) {
   return 'white'
 }
 
+// "9:00 AM" -> minutes since midnight
+function timeToMin(t) {
+  const [time, period] = String(t).trim().split(' ')
+  let [h, m] = time.split(':').map(Number)
+  if (period === 'PM' && h !== 12) h += 12
+  if (period === 'AM' && h === 12) h = 0
+  return h * 60 + (m || 0)
+}
+
+// minutes since midnight -> "9:00 AM"
+function minToTime(min) {
+  let h = Math.floor(min / 60)
+  const m = min % 60
+  const period = h >= 12 ? 'PM' : 'AM'
+  h = h % 12 || 12
+  return `${h}:${String(m).padStart(2, '0')} ${period}`
+}
+
+// Builds the session list for a balance reminder message.
+// - Back-to-back sessions on the same day with the same therapist and type
+//   (e.g. a 2-hour block) become ONE line: "• Dec 1, 9:00 AM–11:00 AM — OT Session, 2 hours (T. Ana)"
+// - When a date still has more than one line, each line shows its time so they
+//   don't look like duplicates.
+// - A date with a single session keeps the usual short line.
+function outstandingReminderLines(sessions) {
+  const sorted = [...sessions].sort((a, b) =>
+    (parseDate(a.date) - parseDate(b.date)) ||
+    ((a.time_start ? timeToMin(a.time_start) : 0) - (b.time_start ? timeToMin(b.time_start) : 0)))
+
+  const groups = []
+  for (const s of sorted) {
+    const type = sessionTypeLabel(s.session_type) || 'Session'
+    const start = s.time_start ? timeToMin(s.time_start) : null
+    const end = s.time_end ? timeToMin(s.time_end) : null
+    const last = groups[groups.length - 1]
+    const continuesLast = last && !s.is_document && !last.is_document &&
+      last.date === s.date && last.therapist === s.therapist && last.type === type &&
+      start !== null && last.end !== null && last.end === start
+    if (continuesLast) {
+      last.end = end
+      last.count++
+      continue
+    }
+    groups.push({ date: s.date, therapist: s.therapist, type, start, end, count: 1, is_document: s.is_document })
+  }
+
+  const linesPerDate = {}
+  groups.forEach(g => { linesPerDate[g.date] = (linesPerDate[g.date] || 0) + 1 })
+
+  return groups.map(g => {
+    const hasTimes = g.start !== null && g.end !== null
+    const showTime = hasTimes && (g.count > 1 || linesPerDate[g.date] > 1)
+    const when = showTime ? `${g.date}, ${minToTime(g.start)}–${minToTime(g.end)}` : g.date
+    let what = g.type
+    if (g.count > 1) {
+      const hours = hasTimes ? (g.end - g.start) / 60 : null
+      what += Number.isInteger(hours) ? `, ${hours} hours` : `, ${g.count} sessions`
+    }
+    return `• ${when} — ${what} (T. ${g.therapist})`
+  }).join('\n')
+}
+
 function parseDate(dateStr) {
   if (!dateStr) return new Date(0)
   const months = { Jan:0, Feb:1, Mar:2, Apr:3, May:4, Jun:5, Jul:6, Aug:7, Sep:8, Oct:9, Nov:10, Dec:11 }
@@ -1189,9 +1251,7 @@ function OutstandingTab({ clients }) {
                           </div>
                           <button onClick={async (e) => {
                             e.stopPropagation()
-                            const sessionDetails = sortedSessions
-                              .map(s => `• ${s.date} — ${sessionTypeLabel(s.session_type) || 'Session'} (T. ${s.therapist})`)
-                              .join('\n')
+                            const sessionDetails = outstandingReminderLines(sortedSessions)
                             await fetch('/api/messages', {
                               method: 'POST',
                               headers: { 'Content-Type': 'application/json' },
