@@ -3,12 +3,15 @@ import { useState, useEffect } from 'react'
 import { fetchJSON } from '../lib/fetchJSON'
 import AbsenceNotices from './AbsenceNotices'
 import OldBalances from './OldBalances'
+import MakeupTracker from './MakeupTracker'
 
-const TABS = ['New Clients', 'To-do', 'Inquiries', 'Absences', 'Old Balances']
+const TABS = ['New Clients', 'To-do', 'Inquiries', 'Absences', 'Make-ups', 'Old Balances']
 
 const TASK_TYPES = [
   { value: 'ie', label: 'IE Reminder', color: '#E6F1FB', border: '#B5D4F4', text: '#0C447C' },
-  { value: 'makeup', label: 'Make-up', color: '#EAF3DE', border: '#97C459', text: '#27500A' },
+  // Make-up tasks are replaced by the Make-ups tab: no new ones can be added,
+  // but existing ones still show (and can be ticked off) until they're gone.
+  { value: 'makeup', label: 'Make-up', color: '#EAF3DE', border: '#97C459', text: '#27500A', retired: true },
   { value: 'other', label: 'Other', color: '#f8f9fa', border: '#e0e0e0', text: '#666' },
 ]
 
@@ -201,7 +204,7 @@ export default function TasksPage() {
   return (
     <div style={{ padding: '2rem', fontFamily: 'sans-serif', maxWidth: '800px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {TABS.map(tab => (
             <button key={tab} onClick={() => setActiveTab(tab)} style={{
               padding: '8px 18px', borderRadius: '20px', border: 'none', cursor: 'pointer',
@@ -220,6 +223,7 @@ export default function TasksPage() {
       </div>
 
       {activeTab === 'Absences' && <AbsenceNotices clients={clients} />}
+      {activeTab === 'Make-ups' && <MakeupTracker clients={clients} />}
       {activeTab === 'Old Balances' && <OldBalances />}
 
       {activeTab === 'New Clients' && (
@@ -337,7 +341,7 @@ export default function TasksPage() {
       {/* Add task form */}
       <div style={{ background: 'white', borderRadius: '12px', border: '1px solid #e0e0e0', padding: '1.25rem', marginBottom: '1.5rem' }}>
         <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
-          {TASK_TYPES.map(t => (
+          {TASK_TYPES.filter(t => !t.retired).map(t => (
             <button key={t.value} onClick={() => setForm({ ...form, type: t.value, client_name: '', therapist: '', notes: '' })} style={{
               padding: '6px 14px', borderRadius: '20px', border: form.type === t.value ? `2px solid ${t.border}` : '1px solid #ddd',
               background: form.type === t.value ? t.color : 'white',
@@ -391,7 +395,7 @@ export default function TasksPage() {
         {[
           { key: 'all', label: `All (${tasks.length})` },
           { key: 'ie', label: `IE Reminders (${counts.ie})` },
-          { key: 'makeup', label: `Make-up (${counts.makeup})` },
+          ...(counts.makeup > 0 ? [{ key: 'makeup', label: `Make-up (${counts.makeup})` }] : []),
           { key: 'other', label: `Other (${counts.other})` },
         ].map(f => (
           <button key={f.key} onClick={() => setFilter(f.key)} style={{
