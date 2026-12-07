@@ -202,7 +202,7 @@ export default function TasksPage() {
   const counts = { ie: tasks.filter(t => t.type === 'ie').length, makeup: tasks.filter(t => t.type === 'makeup').length, other: tasks.filter(t => t.type === 'other').length }
 
   return (
-    <div style={{ padding: '2rem', fontFamily: 'sans-serif', maxWidth: '800px', margin: '0 auto' }}>
+    <div style={{ padding: '2rem', fontFamily: 'sans-serif', maxWidth: activeTab === 'Make-ups' ? '1200px' : '800px', margin: '0 auto' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem', flexWrap: 'wrap', gap: '12px' }}>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           {TABS.map(tab => (
