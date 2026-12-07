@@ -1,230 +1,205 @@
 'use client'
-import { useState, useEffect } from 'react'
+import { useState } from 'react'
 import { fetchJSON, saveJSON } from '../lib/fetchJSON'
 import { sessionTypeLabel } from '../lib/labels'
 
-const WEEK_OPTIONS = [2, 4, 6, 8]
-const STORAGE_KEY = 'ptc_makeup_weeks'
+const WEEKS_SHOWN = 3
 
-const REASONS = {
-  client: { label: 'Client absent', bg: '#FDE8E8', color: '#8A1C1C' },
-  therapist: { label: 'Therapist absent', bg: '#E6F1FB', color: '#0f4c81' },
+const ABSENCE = {
+  client: { label: 'Client', bg: '#FDE8E8', color: '#8A1C1C' },
+  therapist: { label: 'Therapist', bg: '#E6F1FB', color: '#0f4c81' },
 }
 
-// 'week_2026_11_30' -> Date (local) for that Monday
-function weekKeyToMonday(key) {
-  const [y, m, d] = key.replace('week_', '').split('_').map(Number)
-  return new Date(y, m - 1, d)
+// This week's Monday and the ones before it, using Philippine time.
+// Returns [{ key: 'week_2026_12_07', heading: 'This week · Dec 7–12' }, ...]
+function recentWeeks(count) {
+  const now = new Date(Date.now() + 8 * 60 * 60 * 1000)
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
+  const monday = new Date(today)
+  monday.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7))
+  const fmt = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+  return Array.from({ length: count }, (_, i) => {
+    const mon = new Date(monday)
+    mon.setUTCDate(monday.getUTCDate() - 7 * i)
+    const sat = new Date(mon)
+    sat.setUTCDate(mon.getUTCDate() + 5)
+    const key = `week_${mon.getUTCFullYear()}_${String(mon.getUTCMonth() + 1).padStart(2, '0')}_${String(mon.getUTCDate()).padStart(2, '0')}`
+    const to = sat.getUTCMonth() === mon.getUTCMonth() ? sat.getUTCDate() : fmt(sat)
+    const when = i === 0 ? 'This week' : i === 1 ? 'Last week' : `${i} weeks ago`
+    return { key, heading: `${when} · ${fmt(mon)}–${to}` }
+  })
 }
 
-function weekHeading(key, position) {
-  const monday = weekKeyToMonday(key)
-  const saturday = new Date(monday)
-  saturday.setDate(monday.getDate() + 5)
-  const from = monday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  const to = saturday.getMonth() === monday.getMonth()
-    ? saturday.getDate()
-    : saturday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  const when = position === 0 ? 'This week' : position === 1 ? 'Last week' : `${position} weeks ago`
-  return `${when} · ${from}–${to}`
-}
+const shortDate = d => String(d || '').replace(/, \d{4}$/, '')
+const dayLabel = s => s.day ? `${s.day.slice(0, 3)}, ${shortDate(s.date)}` : shortDate(s.date)
+const timeRange = s => s.time_start ? (s.time_end ? `${s.time_start}–${s.time_end}` : s.time_start) : ''
 
-function timeRange(s) {
-  if (!s.time_start) return ''
-  return s.time_end ? `${s.time_start}–${s.time_end}` : s.time_start
-}
-
-function shortDay(s) {
-  return s.day ? `${s.day.slice(0, 3)}, ${s.date.replace(/, \d{4}$/, '')}` : s.date
-}
+const th = { fontSize: '11px', fontWeight: '700', color: '#666', textTransform: 'uppercase', letterSpacing: '0.04em', textAlign: 'left', padding: '8px 10px', borderBottom: '1px solid #e0e0e0', background: '#f8f9fa' }
+const td = { fontSize: '13px', padding: '9px 10px', borderBottom: '1px solid #f0f0f0', verticalAlign: 'top' }
 
 export default function MakeupTracker({ clients = [] }) {
-  const [weeks, setWeeks] = useState(null) // set on mount from this browser's saved choice
-  const [data, setData] = useState(null)
-  const [loading, setLoading] = useState(true)
-  const [loadError, setLoadError] = useState(false)
-  const [filter, setFilter] = useState('all')
-  const [showMadeUp, setShowMadeUp] = useState(false)
-  const [drafting, setDrafting] = useState(null)
+  const [weeks] = useState(() => recentWeeks(WEEKS_SHOWN))
+  const [open, setOpen] = useState({})          // weekKey -> true when expanded
+  const [byWeek, setByWeek] = useState({})      // weekKey -> { loading, error, exists, rows }
+  const [hideChecked, setHideChecked] = useState({})
+  const [busy, setBusy] = useState(null)        // id of the row being saved / drafted
 
-  // Remember the "Keep for" choice on this browser (best effort)
-  useEffect(() => {
-    let saved = 4
-    try {
-      const stored = parseInt(localStorage.getItem(STORAGE_KEY), 10)
-      if (WEEK_OPTIONS.includes(stored)) saved = stored
-    } catch {}
-    setWeeks(saved)
-  }, [])
-
-  useEffect(() => { if (weeks) load(weeks) }, [weeks])
-
-  async function load(w) {
-    setLoading(true)
-    setLoadError(false)
-    const json = await fetchJSON(`/api/makeups?weeks=${w}`)
-    if (json.success) setData(json.data)
-    else setLoadError(true)
-    setLoading(false)
+  async function load(weekKey) {
+    setByWeek(prev => ({ ...prev, [weekKey]: { ...(prev[weekKey] || {}), loading: true, error: false } }))
+    const json = await fetchJSON(`/api/makeups?week=${weekKey}`)
+    setByWeek(prev => ({
+      ...prev,
+      [weekKey]: json.success
+        ? { loading: false, error: false, exists: json.data.exists, rows: json.data.rows }
+        : { ...(prev[weekKey] || {}), loading: false, error: true }
+    }))
   }
 
-  function changeWeeks(w) {
-    setWeeks(w)
-    try { localStorage.setItem(STORAGE_KEY, String(w)) } catch {}
+  function toggleWeek(weekKey) {
+    const willOpen = !open[weekKey]
+    setOpen(prev => ({ ...prev, [weekKey]: willOpen }))
+    if (willOpen && !byWeek[weekKey]?.rows) load(weekKey)
   }
 
-  async function draftMessage(clientName, key) {
-    setDrafting(key)
-    const client = clients.find(c => c.name === clientName)
+  function setRow(weekKey, id, changes) {
+    setByWeek(prev => ({
+      ...prev,
+      [weekKey]: { ...prev[weekKey], rows: prev[weekKey].rows.map(r => r.id === id ? { ...r, ...changes } : r) }
+    }))
+  }
+
+  async function toggleMadeUp(weekKey, row) {
+    const done = !row.made_up
+    setBusy(row.id)
+    setRow(weekKey, row.id, { made_up: done ? '…' : '' })
+    const json = await saveJSON('/api/makeups', 'PATCH', { week_key: weekKey, session_id: row.id, done }, 'Updating make-up')
+    setRow(weekKey, row.id, { made_up: json.success ? json.data.made_up : row.made_up })
+    setBusy(null)
+  }
+
+  async function draftMessage(row) {
+    setBusy(`draft-${row.id}`)
+    const client = clients.find(c => c.name === row.client_name)
     const json = await saveJSON('/api/messages', 'POST', {
       action: 'create_draft',
-      client_name: clientName,
+      client_name: row.client_name,
       psid: client?.psid || '',
       type: 'makeup',
-      message: `Hello po! Pwede po ba si ${clientName} for make up on **DATE & TIME** with T. **THERAPIST**. Please confirm as soon as possible.`
+      message: `Hello po! Pwede po ba si ${row.client_name} for make up on **DATE & TIME** with T. **THERAPIST**. Please confirm as soon as possible.`
     }, 'Draft message')
-    setDrafting(null)
+    setBusy(null)
     if (json.success) alert('Make-up message added to drafts!')
   }
 
-  const pending = data?.pending || []
-  const madeUp = data?.made_up || []
-  const counts = {
-    all: pending.length,
-    client: pending.filter(p => p.reason === 'client').length,
-    therapist: pending.filter(p => p.reason === 'therapist').length,
-  }
-  const shown = filter === 'all' ? pending : pending.filter(p => p.reason === filter)
-
-  // Group: week (newest first) -> client
-  const weekKeys = data?.week_keys || []
-  const groups = weekKeys.map((key, position) => {
-    const inWeek = shown.filter(p => p.week_key === key)
-    const byClient = {}
-    inWeek.forEach(p => { (byClient[p.client_name] ||= []).push(p) })
-    return { key, position, clients: Object.entries(byClient).sort(([a], [b]) => a.localeCompare(b)) }
-  }).filter(g => g.clients.length > 0)
-
-  const chip = active => ({
-    padding: '6px 12px', borderRadius: '16px', cursor: 'pointer', fontSize: '12px', fontWeight: '600',
-    border: active ? '1px solid #0f4c81' : '1px solid #ddd',
-    background: active ? '#E6F1FB' : 'white',
-    color: active ? '#0f4c81' : '#555'
-  })
-
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-end', gap: '12px' }}>
-        <div>
-          <div style={{ fontSize: '18px', fontWeight: '700', color: '#0f4c81' }}>Make-ups needed</div>
-          <div style={{ fontSize: '12px', color: '#666', marginTop: '2px' }}>
-            Missed sessions from the last <strong>{weeks || 4} weeks</strong> with no extra session attended since.
-          </div>
-        </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center' }}>
-          <button onClick={() => setFilter('all')} style={chip(filter === 'all')}>All · {counts.all}</button>
-          <button onClick={() => setFilter('client')} style={chip(filter === 'client')}>Client absent · {counts.client}</button>
-          <button onClick={() => setFilter('therapist')} style={chip(filter === 'therapist')}>Therapist absent · {counts.therapist}</button>
-          <label style={{ fontSize: '12px', color: '#666', display: 'flex', alignItems: 'center', gap: '6px', marginLeft: '6px' }}>
-            Keep for
-            <select value={weeks || 4} onChange={e => changeWeeks(Number(e.target.value))}
-              style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #ddd', fontSize: '12px', background: 'white' }}>
-              {WEEK_OPTIONS.map(w => <option key={w} value={w}>{w} weeks</option>)}
-            </select>
-          </label>
-          <button onClick={() => weeks && load(weeks)} disabled={loading} style={{ ...chip(false), opacity: loading ? 0.6 : 1 }}>
-            {loading ? 'Loading…' : 'Refresh'}
-          </button>
-        </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+      <div>
+        <div style={{ fontSize: '18px', fontWeight: '700', color: '#0f4c81' }}>Make-ups</div>
+        <div style={{ fontSize: '12px', color: '#666', marginTop: '2px' }}>Missed sessions per week. Tick a row once the make-up is done.</div>
       </div>
 
-      {loadError ? (
-        <div style={{ textAlign: 'center', padding: '3rem', color: '#791F1F', background: '#FCEBEB', borderRadius: '12px' }}>
-          Couldn't load make-ups. <button onClick={() => weeks && load(weeks)} style={{ background: 'none', border: 'none', color: '#0f4c81', textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit' }}>Tap to retry</button>
-        </div>
-      ) : loading && !data ? (
-        <div style={{ textAlign: 'center', padding: '3rem', color: '#999' }}>Loading...</div>
-      ) : groups.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '3rem', color: '#999', background: '#f8f9fa', borderRadius: '12px' }}>
-          No make-ups needed{filter !== 'all' ? ' in this filter' : ''} 🎉
-        </div>
-      ) : groups.map(g => (
-        <div key={g.key} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
-            <div style={{ fontSize: '12px', fontWeight: '700', color: '#0f4c81', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-              {weekHeading(g.key, g.position)}
-            </div>
-            {g.position === weeks - 1 && (
-              <span style={{ fontSize: '11px', fontWeight: '600', background: '#FAEEDA', color: '#633806', border: '1px solid #EF9F27', borderRadius: '4px', padding: '2px 6px' }}>
-                Drops off the list next week
+      {weeks.map(({ key, heading }) => {
+        const state = byWeek[key] || {}
+        const rows = state.rows || []
+        const doneCount = rows.filter(r => r.made_up).length
+        const todo = rows.length - doneCount
+        const shown = hideChecked[key] ? rows.filter(r => !r.made_up) : rows
+        const isOpen = !!open[key]
+
+        let summary = 'Tap to load'
+        if (state.loading) summary = 'Loading…'
+        else if (state.error) summary = "Couldn't load"
+        else if (state.rows) summary = rows.length === 0 ? 'No missed sessions' : `${todo} to follow up · ${doneCount} done`
+
+        return (
+          <div key={key} style={{ background: 'white', border: '1px solid #e0e0e0', borderRadius: '12px', overflow: 'hidden' }}>
+            <button onClick={() => toggleWeek(key)} aria-expanded={isOpen} style={{
+              width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px',
+              padding: '14px 16px', border: 'none', background: 'white', cursor: 'pointer', textAlign: 'left',
+              borderBottom: isOpen ? '1px solid #e0e0e0' : 'none'
+            }}>
+              <span style={{ fontSize: '14px', fontWeight: '700', color: '#0f4c81' }}>{heading}</span>
+              <span style={{ fontSize: '12px', color: todo > 0 && !state.loading ? '#8A1C1C' : '#888', fontWeight: todo > 0 ? '600' : '400' }}>
+                {summary} {isOpen ? '▼' : '▶'}
               </span>
+            </button>
+
+            {isOpen && (
+              state.error ? (
+                <div style={{ padding: '1.25rem', textAlign: 'center', color: '#791F1F', background: '#FCEBEB', fontSize: '13px' }}>
+                  Couldn't load this week. <button onClick={() => load(key)} style={{ background: 'none', border: 'none', color: '#0f4c81', textDecoration: 'underline', cursor: 'pointer', fontSize: 'inherit' }}>Tap to retry</button>
+                </div>
+              ) : state.loading && !state.rows ? (
+                <div style={{ padding: '1.25rem', textAlign: 'center', color: '#999', fontSize: '13px' }}>Loading…</div>
+              ) : state.exists === false ? (
+                <div style={{ padding: '1.25rem', textAlign: 'center', color: '#999', fontSize: '13px' }}>This week's schedule hasn't been created yet.</div>
+              ) : rows.length === 0 ? (
+                <div style={{ padding: '1.25rem', textAlign: 'center', color: '#999', fontSize: '13px' }}>No missed sessions this week 🎉</div>
+              ) : (
+                <>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '700px' }}>
+                      <thead>
+                        <tr>
+                          <th style={th}>Day</th><th style={th}>Client</th><th style={th}>Session</th>
+                          <th style={th}>Therapist</th><th style={th}>Absence</th><th style={th}>Made up</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shown.map(r => {
+                          const done = !!r.made_up
+                          const muted = done ? { color: '#888' } : {}
+                          return (
+                            <tr key={r.id} style={{ background: done ? '#F6FBF3' : 'white' }}>
+                              <td style={{ ...td, whiteSpace: 'nowrap' }}>{dayLabel(r)}</td>
+                              <td style={{ ...td, ...muted }}><strong>{r.client_name}</strong></td>
+                              <td style={{ ...td, ...muted }}>{[timeRange(r), sessionTypeLabel(r.session_type)].filter(Boolean).join(' · ')}</td>
+                              <td style={{ ...td, ...muted }}>{r.therapist}</td>
+                              <td style={td}>
+                                <span style={{ fontSize: '11px', fontWeight: '600', background: ABSENCE[r.absence].bg, color: ABSENCE[r.absence].color, borderRadius: '4px', padding: '2px 6px', whiteSpace: 'nowrap' }}>
+                                  {ABSENCE[r.absence].label}
+                                </span>
+                              </td>
+                              <td style={{ ...td, whiteSpace: 'nowrap' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: '600', color: '#27500A', cursor: 'pointer' }}>
+                                    <input type="checkbox" checked={done} disabled={busy === r.id}
+                                      onChange={() => toggleMadeUp(key, r)}
+                                      aria-label={`Mark ${r.client_name}'s ${dayLabel(r)} session as made up`}
+                                      style={{ width: '18px', height: '18px', accentColor: '#3B6D11', cursor: 'pointer' }} />
+                                    {done && shortDate(r.made_up)}
+                                  </label>
+                                  {!done && (
+                                    <button onClick={() => draftMessage(r)} disabled={busy === `draft-${r.id}`} style={{
+                                      minHeight: '30px', padding: '3px 8px', borderRadius: '6px', border: '1px solid #C9B8C4',
+                                      background: '#F5EFF3', color: '#4a2d42', cursor: 'pointer', fontSize: '11px', fontWeight: '600',
+                                      opacity: busy === `draft-${r.id}` ? 0.6 : 1
+                                    }}>{busy === `draft-${r.id}` ? 'Drafting…' : 'Draft message'}</button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 16px' }}>
+                    <button onClick={() => load(key)} disabled={state.loading} style={{ background: 'none', border: 'none', color: '#0f4c81', cursor: 'pointer', fontSize: '12px', padding: 0 }}>
+                      {state.loading ? 'Refreshing…' : 'Refresh'}
+                    </button>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#666', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={!!hideChecked[key]} onChange={e => setHideChecked(prev => ({ ...prev, [key]: e.target.checked }))}
+                        style={{ width: '16px', height: '16px' }} />
+                      Hide checked
+                    </label>
+                  </div>
+                </>
+              )
             )}
           </div>
-
-          {g.clients.map(([clientName, sessions]) => {
-            const key = `${g.key}|${clientName}`
-            const reasons = [...new Set(sessions.map(s => s.reason))]
-            return (
-              <div key={key} style={{ background: 'white', border: '1px solid #e0e0e0', borderRadius: '12px', padding: '12px 14px', display: 'flex', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0, flex: '1 1 380px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: '14px' }}>{clientName}</strong>
-                    {reasons.map(r => (
-                      <span key={r} style={{ fontSize: '11px', fontWeight: '600', background: REASONS[r].bg, color: REASONS[r].color, borderRadius: '4px', padding: '2px 6px' }}>{REASONS[r].label}</span>
-                    ))}
-                    {sessions.length > 1 && <span style={{ fontSize: '11px', fontWeight: '600', color: '#666' }}>{sessions.length} to make up</span>}
-                  </div>
-                  {sessions.map(s => (
-                    <div key={s.id} style={{ fontSize: '13px', color: '#3e4954' }}>
-                      Missed <strong>{shortDay(s)}</strong>{timeRange(s) && ` · ${timeRange(s)}`} · {sessionTypeLabel(s.session_type) || 'Session'} · {s.therapist}
-                    </div>
-                  ))}
-                </div>
-                <button onClick={() => draftMessage(clientName, key)} disabled={drafting === key} style={{
-                  minHeight: '36px', padding: '6px 12px', borderRadius: '6px', border: '1px solid #C9B8C4',
-                  background: '#F5EFF3', color: '#4a2d42', cursor: 'pointer', fontSize: '12px', fontWeight: '600',
-                  opacity: drafting === key ? 0.6 : 1
-                }}>{drafting === key ? 'Drafting…' : 'Draft make-up message'}</button>
-              </div>
-            )
-          })}
-        </div>
-      ))}
-
-      {madeUp.length > 0 && (
-        <div style={{ background: 'white', border: '1px solid #e0e0e0', borderRadius: '12px', overflow: 'hidden' }}>
-          <button onClick={() => setShowMadeUp(v => !v)} aria-expanded={showMadeUp} style={{
-            width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 14px',
-            border: 'none', background: '#F0F7EC', color: '#27500A', fontSize: '13px', fontWeight: '700', cursor: 'pointer', textAlign: 'left'
-          }}>
-            Made up recently · {madeUp.length}<span style={{ fontSize: '12px' }}>{showMadeUp ? '▼' : '▶'}</span>
-          </button>
-          {showMadeUp && (
-            <div style={{ padding: '4px 14px 12px' }}>
-              {[...madeUp].reverse().map((m, i) => (
-                <div key={m.id} style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '8px', padding: '10px 0', borderTop: i ? '1px solid #eef1f3' : 'none', fontSize: '13px' }}>
-                  <div>
-                    <strong>{m.client_name}</strong> · missed {shortDay(m)} {sessionTypeLabel(m.session_type)}
-                    {m.reason === 'therapist' && <span style={{ color: '#0f4c81', fontWeight: '600' }}> (therapist absent)</span>}
-                  </div>
-                  <div style={{ color: '#3e4954' }}>
-                    Made up <strong>{shortDay(m.made_up_by)}</strong>{m.made_up_by.time_start && `, ${m.made_up_by.time_start}`} · {sessionTypeLabel(m.made_up_by.session_type)} · {m.made_up_by.therapist}{' '}
-                    {m.made_up_by.how === 'MU'
-                      ? <span style={{ fontSize: '10px', fontWeight: '700', background: '#C9B8C4', color: '#4a2d42', borderRadius: '3px', padding: '1px 4px' }}>MU</span>
-                      : <span style={{ fontSize: '11px', color: '#666' }}>· not in regular schedule</span>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      <div style={{ fontSize: '12px', lineHeight: 1.6, color: '#666', background: 'white', border: '1px dashed #ddd', borderRadius: '8px', padding: '10px 12px' }}>
-        <strong style={{ color: '#3e4954' }}>How it's counted:</strong> a session counts as missed when the client is marked Absent, or the therapist was marked absent that day.
-        It's cleared once the client <em>attends</em> (marked Present) an extra session — one that isn't in their regular weekly schedule, or that's tagged MU — with any therapist, on or after the missed date.
-        Each extra session clears one missed session, oldest first. Missed sessions older than the "Keep for" window drop off the list.
-      </div>
+        )
+      })}
     </div>
   )
 }

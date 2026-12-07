@@ -1,53 +1,23 @@
-import { getSheetsData, listSheetTitles } from '../../lib/sheets'
-import { parsePHDate } from '../../lib/dates'
+import { getSheetsData, findRowIndexById, updateRanges } from '../../lib/sheets'
+import { parsePHDate, formatPHDate } from '../../lib/dates'
 
-// Make-up tracker.
+// Make-ups: missed sessions for ONE week, loaded only when that week is opened.
 //
-// A session counts as MISSED when the client is marked Absent, or the
-// therapist was marked absent that day (and the session wasn't marked Present).
-// It's CLEARED once the client attends (Present) an EXTRA session: one that
-// isn't in their regular master-schedule slot, or that's tagged MU. Any
-// therapist counts. Each extra session clears one missed session (the oldest
-// one dated on or before it).
+// A session is listed when the client is marked Absent, or the therapist was
+// marked absent that day (and the session wasn't marked Present).
+// Staff tick a row once the make-up is done. The tick is saved on the
+// session's own row in its week tab, column N (the date it was ticked);
+// no extra spreadsheet tab is needed.
 //
-// Everything is worked out from existing sheets; nothing new is stored.
-// Sheets reads per call: 2 (tab list + one batch read of everything else).
+// Sheets requests: GET = 1 read (week tab + blocked in one batch).
+// PATCH = 1 read + 1 write.
 
-const DEFAULT_WEEKS = 4
-const MAX_WEEKS = 12
-
-// Today's date in the Philippines, as a UTC-midnight Date
-function phToday() {
-  const now = new Date(Date.now() + 8 * 60 * 60 * 1000)
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()))
-}
-
-function weekKeyFor(monday) {
-  const y = monday.getUTCFullYear()
-  const m = String(monday.getUTCMonth() + 1).padStart(2, '0')
-  const d = String(monday.getUTCDate()).padStart(2, '0')
-  return `week_${y}_${m}_${d}`
-}
-
-// Week tab keys for this week and the (weeks - 1) before it, newest first
-function recentWeekKeys(weeks) {
-  const today = phToday()
-  const monday = new Date(today)
-  monday.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7))
-  const keys = []
-  for (let i = 0; i < weeks; i++) {
-    const d = new Date(monday)
-    d.setUTCDate(monday.getUTCDate() - 7 * i)
-    keys.push(weekKeyFor(d))
-  }
-  return keys
-}
+const WEEK_KEY = /^week_\d{4}_\d{2}_\d{2}$/
+const MADE_UP_COL = 'N'
 
 const norm = v => String(v || '').trim().toUpperCase()
-const regularKey = (client, therapist, day, timeStart) =>
-  [norm(client), norm(therapist), norm(day), norm(timeStart).replace(/\s+/g, ' ')].join('|')
 
-// "3:00 PM" -> minutes, for ordering sessions on the same day
+// "3:00 PM" -> minutes, for ordering sessions within a day
 function toMin(t) {
   if (!t) return 0
   const [time, period] = String(t).trim().split(' ')
@@ -57,91 +27,71 @@ function toMin(t) {
   return h * 60 + (m || 0)
 }
 
-const sortTime = s => (parsePHDate(s.date)?.getTime() || 0) + toMin(s.time_start) * 60000
-
 export async function GET(request) {
   try {
-    const { searchParams } = new URL(request.url)
-    const requested = parseInt(searchParams.get('weeks') || DEFAULT_WEEKS, 10)
-    const weeks = Math.min(MAX_WEEKS, Math.max(1, Number.isFinite(requested) ? requested : DEFAULT_WEEKS))
+    const weekKey = new URL(request.url).searchParams.get('week') || ''
+    if (!WEEK_KEY.test(weekKey)) return Response.json({ success: false, error: 'Invalid week' })
 
-    // Only ask for week tabs that exist (a missing tab would fail the whole batch read)
-    const titles = new Set(await listSheetTitles())
-    const weekKeys = recentWeekKeys(weeks).filter(k => titles.has(k))
+    let weekData, blockedData
+    try {
+      ;[weekData, blockedData] = await getSheetsData([weekKey, 'blocked'])
+    } catch (error) {
+      // The week tab doesn't exist (not generated yet, or archived)
+      if (/Unable to parse range/i.test(error.message)) {
+        return Response.json({ success: true, data: { exists: false, rows: [] } })
+      }
+      throw error
+    }
 
-    const [masterData, blockedData, ...weekData] = await getSheetsData(['masterschedule', 'blocked', ...weekKeys])
-
-    // Regular slots from the master schedule
-    const [, ...masterRows] = masterData
-    const regular = new Set(
-      masterRows.filter(r => r && r[0]).map(r => regularKey(r[1], r[2], r[3], r[4]))
-    )
-
-    // Therapist absences: blocked rows of type 'absent', labelled "Absent week_YYYY_MM_DD"
+    // Therapists marked absent this week: blocked rows "absent", labelled "Absent week_YYYY_MM_DD"
     const [, ...blockedRows] = blockedData
     const therapistAbsent = new Set(
       blockedRows
-        .filter(r => r && r[0] && r[5] === 'absent')
-        .map(r => `${norm(r[1])}|${norm(r[2])}|${String(r[6] || '').replace('Absent ', '').trim()}`)
+        .filter(r => r && r[0] && r[5] === 'absent' && String(r[6] || '').replace('Absent ', '').trim() === weekKey)
+        .map(r => `${norm(r[1])}|${norm(r[2])}`)
     )
 
-    const missed = []   // sessions needing a make-up
-    const extras = []   // attended extra sessions
-    weekKeys.forEach((weekKey, w) => {
-      const [, ...rows] = weekData[w] || []
-      rows.forEach(r => {
-        if (!r || !r[0]) return
-        const s = {
-          id: r[0], client_name: r[1], therapist: r[2], date: r[3], day: r[4],
-          time_start: r[5] || '', time_end: r[6] || '', session_type: r[7] || '',
-          status: r[8] || '', week_key: weekKey
-        }
-        const isMU = String(r[12] || '').includes('makeup')
-        const isRegular = regular.has(regularKey(s.client_name, s.therapist, s.day, s.time_start))
-
-        if (s.status === 'Present') {
-          if (isMU || !isRegular) extras.push({ ...s, how: isMU ? 'MU' : 'extra' })
-          return
-        }
-        if (therapistAbsent.has(`${norm(s.therapist)}|${norm(s.day)}|${weekKey}`)) {
-          missed.push({ ...s, reason: 'therapist' })
-        } else if (s.status === 'Absent') {
-          missed.push({ ...s, reason: 'client' })
-        }
+    const [, ...rows] = weekData
+    const missed = []
+    rows.forEach(r => {
+      if (!r || !r[0] || r[8] === 'Present') return
+      const absence = therapistAbsent.has(`${norm(r[2])}|${norm(r[4])}`) ? 'therapist'
+        : r[8] === 'Absent' ? 'client'
+        : null
+      if (!absence) return
+      missed.push({
+        id: r[0], client_name: r[1], therapist: r[2], date: r[3], day: r[4],
+        time_start: r[5] || '', time_end: r[6] || '', session_type: r[7] || '',
+        absence,
+        made_up: r[13] || ''   // column N: date it was ticked, blank = not yet
       })
     })
 
-    // Match extras to missed sessions, per client, oldest first
-    missed.sort((a, b) => sortTime(a) - sortTime(b))
-    extras.sort((a, b) => sortTime(a) - sortTime(b))
-    const madeUp = []
-    extras.forEach(extra => {
-      const extraDay = parsePHDate(extra.date)?.getTime() || 0
-      const match = missed.find(m =>
-        !m.made_up_by &&
-        norm(m.client_name) === norm(extra.client_name) &&
-        (parsePHDate(m.date)?.getTime() || 0) <= extraDay &&
-        m.id !== extra.id
-      )
-      if (match) {
-        match.made_up_by = {
-          date: extra.date, time_start: extra.time_start, time_end: extra.time_end,
-          session_type: extra.session_type, therapist: extra.therapist, how: extra.how
-        }
-        madeUp.push(match)
-      }
-    })
+    missed.sort((a, b) =>
+      ((parsePHDate(a.date)?.getTime() || 0) - (parsePHDate(b.date)?.getTime() || 0)) ||
+      (toMin(a.time_start) - toMin(b.time_start)) ||
+      String(a.client_name).localeCompare(String(b.client_name)))
 
-    const strip = ({ status, ...rest }) => rest
-    return Response.json({
-      success: true,
-      data: {
-        weeks,
-        week_keys: recentWeekKeys(weeks),
-        pending: missed.filter(m => !m.made_up_by).map(strip),
-        made_up: madeUp.map(strip),
-      }
-    })
+    return Response.json({ success: true, data: { exists: true, rows: missed } })
+  } catch (error) {
+    return Response.json({ success: false, error: error.message })
+  }
+}
+
+// Tick / untick a row: { week_key, session_id, done }
+export async function PATCH(request) {
+  try {
+    const { week_key, session_id, done } = await request.json()
+    if (!WEEK_KEY.test(week_key || '')) return Response.json({ success: false, error: 'Invalid week' })
+    if (!session_id) return Response.json({ success: false, error: 'session_id is required' })
+
+    const index = await findRowIndexById(week_key, session_id)
+    if (index === -1) return Response.json({ success: false, error: 'Session not found (it may have been deleted)' })
+
+    const value = done ? formatPHDate() : ''
+    const sheetRow = index + 2
+    await updateRanges([{ range: `${week_key}!${MADE_UP_COL}${sheetRow}`, values: [[value]] }])
+    return Response.json({ success: true, data: { made_up: value } })
   } catch (error) {
     return Response.json({ success: false, error: error.message })
   }
