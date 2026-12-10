@@ -1,6 +1,7 @@
 import { getSheetData, getGoogleSheets, SPREADSHEET_ID, getSheetId } from '../../lib/sheets'
 import { formatPHDateTime } from '../../lib/dates'
 import { sendTaggedMessage } from '../../lib/messenger'
+import { firstClientName } from '../../lib/guardians'
 
 export async function GET(request) {
   try {
@@ -18,7 +19,8 @@ export async function GET(request) {
     if (!rows || rows.length === 0) return Response.json({ success: true, data: [] })
 
     const messages = rows.filter(r => r && r[0]).map((row, i) => {
-      const client = clientRows.find(c => c && c[1] === row[1])
+      // Grouped sibling drafts are named "A & B": look up the first child
+      const client = clientRows.find(c => c && c[1] === firstClientName(row[1]))
       return {
         index: i,
         id: row[0],
@@ -63,6 +65,27 @@ export async function POST(request) {
         ]]}
       })
       return Response.json({ success: true, id })
+    }
+
+    // Many drafts in ONE write (bulk reminders, holiday, announcements).
+    // body.drafts: [{ client_name, psid, type, message }]
+    if (body.action === 'create_drafts_bulk') {
+      const drafts = (body.drafts || []).filter(d => d && d.client_name && d.message)
+      if (drafts.length === 0) return Response.json({ success: false, error: 'No drafts to create' })
+      const createdAt = formatPHDateTime()
+      const base = Date.now()
+      const rows = drafts.map((d, i) => [
+        String(base + i), d.client_name, d.psid || '',
+        d.type, d.message,
+        'draft', createdAt, ''
+      ])
+      await sheets.spreadsheets.values.append({
+        spreadsheetId: SPREADSHEET_ID,
+        range: 'messages',
+        valueInputOption: 'RAW',
+        requestBody: { values: rows }
+      })
+      return Response.json({ success: true, count: rows.length })
     }
 
     if (body.action === 'send') {

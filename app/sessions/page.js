@@ -3,6 +3,7 @@ import { useState, useEffect, useRef } from 'react'
 import PaymentScreenshotReader from '@/components/PaymentScreenshotReader'
 import { SESSION_TYPES_BY_SPECIALTY as SESSION_TYPES, SESSION_TYPE_RATES } from '../lib/sessionTypes'
 import { fetchJSON, saveJSON } from '../lib/fetchJSON'
+import { groupByGuardian } from '../lib/guardians'
 
 const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
 
@@ -588,33 +589,34 @@ export default function SchedulePage() {
     setSaving(false)
   }
 
-  async function createDraftsForClients(progressKey, type, uniqueClients, message, label) {
+  // Creates one draft per GUARDIAN (siblings share one draft), all in one write.
+  async function createDraftsForGroups(progressKey, type, groups, message, label) {
     if (reminderProgress[progressKey]) return // already in progress — ignore extra clicks
-    setReminderProgress(prev => ({ ...prev, [progressKey]: { current: 0, total: uniqueClients.length } }))
-
-    for (let i = 0; i < uniqueClients.length; i++) {
-      const clientName = uniqueClients[i]
-      const client = clients.find(c => c.name === clientName)
-      await fetch('/api/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'create_draft', client_name: clientName, psid: client?.psid || '', type, message })
-      })
-      setReminderProgress(prev => ({ ...prev, [progressKey]: { current: i + 1, total: uniqueClients.length } }))
-    }
-
+    setReminderProgress(prev => ({ ...prev, [progressKey]: { current: 0, total: groups.length } }))
+    const json = await saveJSON('/api/messages', 'POST', {
+      action: 'create_drafts_bulk',
+      drafts: groups.map(g => ({ client_name: g.client_name, psid: g.psid, type, message }))
+    }, `Creating ${label} drafts`)
     setReminderProgress(prev => { const next = { ...prev }; delete next[progressKey]; return next })
-    alert(`${uniqueClients.length} ${label} draft(s) created! Go to Messages page to review and send.`)
+    if (json.success) alert(`${json.count} ${label} draft(s) created! Go to Messages page to review and send.`)
+  }
+
+  // "3 parents (4 clients)" — or just "3 clients" when nobody was grouped
+  function recipientsLabel(groups) {
+    const clientCount = groups.reduce((n, g) => n + g.names.length, 0)
+    return clientCount === groups.length
+      ? `${clientCount} client${clientCount !== 1 ? 's' : ''}`
+      : `${groups.length} parent${groups.length !== 1 ? 's' : ''} (${clientCount} clients — siblings grouped)`
   }
 
   async function sendBulkDrafts(day, key, type, filterFn, message, label) {
     const progressKey = `${day}:${key}`
     if (reminderProgress[progressKey]) return
     const daySessions = sessions.filter(s => s.day === day && filterFn(s))
-    const uniqueClients = [...new Set(daySessions.map(s => s.client_name))]
-    if (uniqueClients.length === 0) return alert(`No matching sessions for ${day}.`)
-    if (!confirm(`Send ${label} draft to ${uniqueClients.length} client${uniqueClients.length !== 1 ? 's' : ''} on ${day}?`)) return
-    await createDraftsForClients(progressKey, type, uniqueClients, message, label)
+    const groups = groupByGuardian(daySessions.map(s => s.client_name), clients)
+    if (groups.length === 0) return alert(`No matching sessions for ${day}.`)
+    if (!confirm(`Send ${label} draft to ${recipientsLabel(groups)} on ${day}?`)) return
+    await createDraftsForGroups(progressKey, type, groups, message, label)
   }
 
   function sendDayReminders(day) {
@@ -634,15 +636,15 @@ export default function SchedulePage() {
     const progressKey = `${day}:holiday`
     if (reminderProgress[progressKey]) return
     const daySessions = sessions.filter(s => s.day === day && (s.status === 'Pencil' || s.status === 'Scheduled'))
-    const uniqueClients = [...new Set(daySessions.map(s => s.client_name))]
-    if (uniqueClients.length === 0) return alert(`No matching sessions for ${day}.`)
+    const groups = groupByGuardian(daySessions.map(s => s.client_name), clients)
+    if (groups.length === 0) return alert(`No matching sessions for ${day}.`)
 
     const defaultMessage = `*HOLIDAY ADVISORY*\nPlease be advised of our holiday schedule for *[INSERT HOLIDAY]*:\n\n* [DATE] (CLOSED)\n* [DATE] (CLOSED)\n* [DATE] (CLOSED)\n* [DATE] (CLOSED)\n* [DATE] (OPEN)\n\nThe clinic will be taking its break for all clients, therapists and staff to celebrate the holidays with their loved ones. With this, kindly coordinate with us regarding schedules or document requests ahead of the break.\n\nThank you! 💙💛`
 
     setEditMessageModal({
-      title: `Holiday suspension message for ${uniqueClients.length} client(s) on ${day}`,
+      title: `Holiday suspension message for ${recipientsLabel(groups)} on ${day}`,
       message: defaultMessage,
-      onConfirm: (finalMessage) => createDraftsForClients(progressKey, 'holiday_suspension', uniqueClients, finalMessage, 'holiday suspension')
+      onConfirm: (finalMessage) => createDraftsForGroups(progressKey, 'holiday_suspension', groups, finalMessage, 'holiday suspension')
     })
   }
 
@@ -665,19 +667,13 @@ export default function SchedulePage() {
       })
       await fetch('/api/sessions', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'therapist_absent', week_key: selectedWeek.key, therapist, day }) })
       const affectedSessions = sessions.filter(s => s.therapist === therapist && s.day === day && s.status !== 'Cancelled')
-      const uniqueClients = [...new Set(affectedSessions.map(s => s.client_name))]
-      if (uniqueClients.length > 0) {
+      const groups = groupByGuardian(affectedSessions.map(s => s.client_name), clients)
+      if (groups.length > 0) {
         const defaultMessage = `Hello po! We would like to inform you that T. ${therapist} will be unavailable on ${day}, [DATE]. We apologize for the inconvenience and will reach out to reschedule your session. Thank you for your understanding! 😊`
         setEditMessageModal({
-          title: `Absence message for ${uniqueClients.length} client(s) of ${therapist}`,
+          title: `Absence message for ${recipientsLabel(groups)} of ${therapist}`,
           message: defaultMessage,
-          onConfirm: async (finalMessage) => {
-            for (const clientName of uniqueClients) {
-              const client = clients.find(c => c.name === clientName)
-              await fetch('/api/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'create_draft', client_name: clientName, psid: client?.psid || '', type: 'therapist_absent', message: finalMessage }) })
-            }
-            alert(`${uniqueClients.length} message draft(s) created! Go to Messages page to review and send.`)
-          }
+          onConfirm: (finalMessage) => createDraftsForGroups(`${day}:absent:${therapist}`, 'therapist_absent', groups, finalMessage, 'absence message')
         })
       }
     }

@@ -1,5 +1,6 @@
 'use client'
 import { useState, useEffect } from 'react'
+import { firstClientName } from '../lib/guardians'
 
 const MESSAGE_TYPES = {
   'ie_reminder': 'IE Appointment Reminder',
@@ -351,7 +352,7 @@ async function fetchClients() {
                   {reacted
                     .sort((a, b) => new Date(b.reaction_at || b.sent_at) - new Date(a.reaction_at || a.sent_at))
                     .map(msg => {
-                      const client = clients.find(c => c.name === msg.client_name)
+                      const client = clients.find(c => c.name === firstClientName(msg.client_name))
                       const tc = getTypeColor(msg.type)
                       return (
                         <tr key={msg.id} style={{ borderBottom: '1px solid #f0f0f0' }}>
@@ -392,7 +393,7 @@ async function fetchClients() {
                     <div>
                       <span style={{ fontWeight: '600', color: '#0f4c81', fontSize: '14px' }}>{msg.client_name}</span>
                       {(() => {
-                        const client = clients.find(c => c.name === msg.client_name)
+                        const client = clients.find(c => c.name === firstClientName(msg.client_name))
                         return client?.fb_account ? <div style={{ fontSize: '11px', color: '#999', marginTop: '1px' }}>FB: {client.fb_account}</div> : null
                       })()}
                     </div>
