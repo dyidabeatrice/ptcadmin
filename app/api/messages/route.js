@@ -1,6 +1,6 @@
 import { getSheetData, getGoogleSheets, SPREADSHEET_ID, getSheetId } from '../../lib/sheets'
 import { formatPHDateTime } from '../../lib/dates'
-import { sendTaggedMessage } from '../../lib/messenger'
+import { sendTaggedMessage, sendTaggedImage } from '../../lib/messenger'
 import { firstClientName } from '../../lib/guardians'
 
 export async function GET(request) {
@@ -33,7 +33,8 @@ export async function GET(request) {
         created_at: row[6] || '',
         sent_at: row[7] || '',
         reaction: row[9] || '',
-        reaction_at: row[10] || ''
+        reaction_at: row[10] || '',
+        image_url: row[11] || ''          // column L: announcement picture link
       }
     })
 
@@ -68,16 +69,19 @@ export async function POST(request) {
     }
 
     // Many drafts in ONE write (bulk reminders, holiday, announcements).
-    // body.drafts: [{ client_name, psid, type, message }]
+    // body.drafts: [{ client_name, psid, type, message }], body.image_url: optional picture for all
     if (body.action === 'create_drafts_bulk') {
       const drafts = (body.drafts || []).filter(d => d && d.client_name && d.message)
       if (drafts.length === 0) return Response.json({ success: false, error: 'No drafts to create' })
       const createdAt = formatPHDateTime()
       const base = Date.now()
+      const imageUrl = body.image_url || ''
       const rows = drafts.map((d, i) => [
         String(base + i), d.client_name, d.psid || '',
         d.type, d.message,
-        'draft', createdAt, ''
+        'draft', createdAt, '',
+        '', '', '',          // I fb_message_id, J reaction, K reaction_at
+        imageUrl             // L picture link
       ])
       await sheets.spreadsheets.values.append({
         spreadsheetId: SPREADSHEET_ID,
@@ -94,11 +98,19 @@ export async function POST(request) {
       const rowIndex = rows.findIndex(r => r && r[0] === body.id)
       if (rowIndex === -1) return Response.json({ success: false, error: 'Message not found' })
       const psid = rows[rowIndex][2]
+      const imageUrl = rows[rowIndex][11] || ''
       let fbMessageId = ''
+      let warning = ''
       if (psid && !body.skip_messenger) {
         const result = await sendTaggedMessage(psid, body.message)
         if (result.error) return Response.json({ success: false, error: result.error.message })
         fbMessageId = result.message_id || ''
+        // Picture goes right after the text. If it fails, the text was still
+        // sent, so the draft is still marked sent and staff are warned.
+        if (imageUrl) {
+          const pic = await sendTaggedImage(psid, imageUrl)
+          if (pic.error) warning = `The message was sent, but the picture failed: ${pic.error.message}. Please send the picture manually.`
+        }
       }
       const sentAt = formatPHDateTime()
       await sheets.spreadsheets.values.update({
@@ -107,7 +119,7 @@ export async function POST(request) {
         valueInputOption: 'RAW',
         requestBody: { values: [[body.message, 'sent', rows[rowIndex][6], sentAt, fbMessageId]] }
       })
-      return Response.json({ success: true })
+      return Response.json({ success: true, warning })
     }
 
     if (body.action === 'update_draft') {

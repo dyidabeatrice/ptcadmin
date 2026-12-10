@@ -30,6 +30,17 @@ export function sendTaggedMessage(recipientId, text, quickReplies = null) {
   })
 }
 
+// Tagged picture message (holiday advisories / special announcements only).
+// Messenger fetches the picture from its public link.
+export function sendTaggedImage(recipientId, imageUrl) {
+  return postToMessenger({
+    messaging_type: 'MESSAGE_TAG',
+    tag: 'CONFIRMED_EVENT_UPDATE',
+    recipient: { id: recipientId },
+    message: { attachment: { type: 'image', payload: { url: imageUrl, is_reusable: true } } }
+  })
+}
+
 // Pre-approved message template (used by webhook for template-based sends)
 export function sendTemplateMessage(recipientId, templateName, components = null) {
   const template = { name: templateName, language: { code: 'en' } }

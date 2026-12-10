@@ -4,6 +4,7 @@ import PaymentScreenshotReader from '@/components/PaymentScreenshotReader'
 import { SESSION_TYPES_BY_SPECIALTY as SESSION_TYPES, SESSION_TYPE_RATES } from '../lib/sessionTypes'
 import { fetchJSON, saveJSON } from '../lib/fetchJSON'
 import { groupByGuardian } from '../lib/guardians'
+import { uploadPicture } from '../lib/pictures'
 
 const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
 
@@ -590,11 +591,12 @@ export default function SchedulePage() {
   }
 
   // Creates one draft per GUARDIAN (siblings share one draft), all in one write.
-  async function createDraftsForGroups(progressKey, type, groups, message, label) {
+  async function createDraftsForGroups(progressKey, type, groups, message, label, imageUrl = '') {
     if (reminderProgress[progressKey]) return // already in progress — ignore extra clicks
     setReminderProgress(prev => ({ ...prev, [progressKey]: { current: 0, total: groups.length } }))
     const json = await saveJSON('/api/messages', 'POST', {
       action: 'create_drafts_bulk',
+      image_url: imageUrl,
       drafts: groups.map(g => ({ client_name: g.client_name, psid: g.psid, type, message }))
     }, `Creating ${label} drafts`)
     setReminderProgress(prev => { const next = { ...prev }; delete next[progressKey]; return next })
@@ -644,7 +646,8 @@ export default function SchedulePage() {
     setEditMessageModal({
       title: `Holiday suspension message for ${recipientsLabel(groups)} on ${day}`,
       message: defaultMessage,
-      onConfirm: (finalMessage) => createDraftsForGroups(progressKey, 'holiday_suspension', groups, finalMessage, 'holiday suspension')
+      allowPicture: true,
+      onConfirm: (finalMessage, imageUrl) => createDraftsForGroups(progressKey, 'holiday_suspension', groups, finalMessage, 'holiday suspension', imageUrl)
     })
   }
 
@@ -1494,13 +1497,43 @@ export default function SchedulePage() {
               autoFocus
               style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '14px', boxSizing: 'border-box', resize: 'vertical', lineHeight: '1.6', marginBottom: '1rem' }}
             />
+            {editMessageModal.allowPicture && (
+              <div style={{ marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {editMessageModal.pictureFile ? (
+                  <>
+                    <img src={editMessageModal.picturePreview} alt="Picture to attach" style={{ width: '64px', height: '64px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #e0e0e0' }} />
+                    <span style={{ fontSize: '12px', color: '#555', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{editMessageModal.pictureFile.name}</span>
+                    <button onClick={() => setEditMessageModal(prev => ({ ...prev, pictureFile: null, picturePreview: null }))} style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #ddd', background: 'white', cursor: 'pointer', fontSize: '12px' }}>Remove</button>
+                  </>
+                ) : (
+                  <label style={{ padding: '6px 12px', borderRadius: '6px', border: '1px dashed #0f4c81', color: '#0f4c81', cursor: 'pointer', fontSize: '12px', fontWeight: '500' }}>
+                    📎 Attach picture (optional)
+                    <input type="file" accept="image/jpeg,image/png,image/webp" style={{ display: 'none' }}
+                      onChange={e => {
+                        const file = e.target.files?.[0]
+                        if (file) setEditMessageModal(prev => ({ ...prev, pictureFile: file, picturePreview: URL.createObjectURL(file) }))
+                      }} />
+                  </label>
+                )}
+              </div>
+            )}
             <div style={{ display: 'flex', gap: '10px', justifyContent: 'flex-end' }}>
-              <button onClick={() => setEditMessageModal(null)} style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #ddd', cursor: 'pointer', background: 'white' }}>Cancel</button>
-              <button onClick={async () => {
-                const { message, onConfirm } = editMessageModal
+              <button onClick={() => setEditMessageModal(null)} disabled={editMessageModal.uploading} style={{ padding: '8px 16px', borderRadius: '6px', border: '1px solid #ddd', cursor: 'pointer', background: 'white' }}>Cancel</button>
+              <button disabled={editMessageModal.uploading} onClick={async () => {
+                const { message, onConfirm, pictureFile } = editMessageModal
+                let imageUrl = ''
+                if (pictureFile) {
+                  setEditMessageModal(prev => ({ ...prev, uploading: true }))
+                  try {
+                    imageUrl = await uploadPicture(pictureFile)
+                  } catch (err) {
+                    setEditMessageModal(prev => ({ ...prev, uploading: false }))
+                    return alert(`Couldn't upload the picture: ${err.message}\n\nNo drafts were created. Try again, or remove the picture.`)
+                  }
+                }
                 setEditMessageModal(null)
-                await onConfirm(message)
-              }} style={{ padding: '8px 20px', borderRadius: '6px', border: 'none', background: '#0f4c81', color: 'white', cursor: 'pointer', fontWeight: '500' }}>Send drafts</button>
+                await onConfirm(message, imageUrl)
+              }} style={{ padding: '8px 20px', borderRadius: '6px', border: 'none', background: '#0f4c81', color: 'white', cursor: 'pointer', fontWeight: '500', opacity: editMessageModal.uploading ? 0.6 : 1 }}>{editMessageModal.uploading ? 'Uploading picture…' : 'Send drafts'}</button>
             </div>
           </div>
         </div>

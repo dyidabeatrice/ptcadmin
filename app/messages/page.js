@@ -42,6 +42,8 @@ export default function MessagesPage() {
   const [clearEndDate, setClearEndDate] = useState('')
   const [clearing, setClearing] = useState(false)
   const [responseTypeFilter, setResponseTypeFilter] = useState('all')
+  const [zoomedImage, setZoomedImage] = useState(null)
+  const [brokenImages, setBrokenImages] = useState(new Set()) // pictures deleted by the 90-day clean-up
 
   useEffect(() => { 
   fetchMessages()
@@ -97,6 +99,7 @@ async function fetchClients() {
     })
     const json = await res.json()
     if (!json.success) alert(`Failed to send: ${json.error}`)
+    else if (json.warning) alert(json.warning)
     setEditingId(null)
     setSending(null)
     fetchMessages()
@@ -242,6 +245,12 @@ async function fetchClients() {
               }}>{clearing ? 'Deleting...' : 'Delete'}</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {zoomedImage && (
+        <div onClick={() => setZoomedImage(null)} style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.85)', zIndex: 200, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'zoom-out' }}>
+          <img src={zoomedImage} alt="Attached picture" style={{ maxWidth: '90vw', maxHeight: '90vh', objectFit: 'contain', borderRadius: '8px' }} />
         </div>
       )}
 
@@ -417,6 +426,18 @@ async function fetchClients() {
                       style={{ width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #0f4c81', fontSize: '13px', lineHeight: '1.6', boxSizing: 'border-box', resize: 'vertical', fontFamily: 'sans-serif' }} />
                   ) : (
                     <div style={{ fontSize: '13px', color: '#333', lineHeight: '1.6', whiteSpace: 'pre-wrap' }}>{msg.message}</div>
+                  )}
+                  {msg.image_url && (
+                    brokenImages.has(msg.id) ? (
+                      <div style={{ marginTop: '8px', fontSize: '12px', color: '#999' }}>📎 Picture removed (older than 90 days)</div>
+                    ) : (
+                      <button onClick={() => setZoomedImage(msg.image_url)} title="Click to preview the picture" style={{ marginTop: '10px', padding: 0, border: 'none', background: 'none', cursor: 'zoom-in', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <img src={msg.image_url} alt="Attached picture" loading="lazy"
+                          onError={() => setBrokenImages(prev => new Set(prev).add(msg.id))}
+                          style={{ width: '72px', height: '72px', objectFit: 'cover', borderRadius: '6px', border: '1px solid #e0e0e0' }} />
+                        <span style={{ fontSize: '12px', color: '#0f4c81' }}>📎 Picture attached · click to preview</span>
+                      </button>
+                    )
                   )}
                 </div>
                 {tab === 'drafts' && (
