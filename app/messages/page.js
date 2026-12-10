@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect } from 'react'
 import { firstClientName } from '../lib/guardians'
+import AnnouncementModal from './AnnouncementModal'
 
 const MESSAGE_TYPES = {
   'ie_reminder': 'IE Appointment Reminder',
@@ -13,6 +14,7 @@ const MESSAGE_TYPES = {
   'weather_suspension': 'Weather Suspension',
   'holiday_suspension': 'Holiday Suspension',
   'therapist_absent': 'Therapist Absence',
+  'announcement': 'Announcement',
 }
 
 const MESSAGE_TEMPLATES = {
@@ -43,6 +45,8 @@ export default function MessagesPage() {
   const [clearing, setClearing] = useState(false)
   const [responseTypeFilter, setResponseTypeFilter] = useState('all')
   const [zoomedImage, setZoomedImage] = useState(null)
+  const [allClients, setAllClients] = useState([]) // incl. inactive, for announcement contact details
+  const [announceModal, setAnnounceModal] = useState(false)
   const [brokenImages, setBrokenImages] = useState(new Set()) // pictures deleted by the 90-day clean-up
 
   useEffect(() => { 
@@ -53,7 +57,10 @@ export default function MessagesPage() {
 async function fetchClients() {
   const res = await fetch('/api/clients')
   const json = await res.json()
-  if (json.success) setClients(json.data.filter(c => c.status !== 'inactive'))
+  if (json.success) {
+    setAllClients(json.data)
+    setClients(json.data.filter(c => c.status !== 'inactive'))
+  }
 }
 
   async function composeSend() {
@@ -179,6 +186,7 @@ async function fetchClients() {
     if (type === 'therapist_absent') return { bg: '#FCEBEB', color: '#791F1F', border: '#F09595' }
     if (type === 'weather_suspension') return { bg: '#E8EEF4', color: '#3A4F66', border: '#A9BCCF' }
     if (type === 'holiday_suspension') return { bg: '#FFF8E1', color: '#7A5C00', border: '#F0D78C' }
+    if (type === 'announcement') return { bg: '#EEEDFE', color: '#3C3489', border: '#AFA9EC' }
     if (type === 'late_cancellation') return { bg: '#FFE4DC', color: '#8A2B14', border: '#F2A594' }
     return { bg: '#f8f9fa', color: '#666', border: '#e0e0e0' }
   }
@@ -193,6 +201,10 @@ async function fetchClients() {
           <p style={{ margin: 0, fontSize: '13px', color: '#999' }}>Review and send messages to clients via Messenger</p>
         </div>
         <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          <button onClick={() => setAnnounceModal(true)} style={{
+            background: 'white', color: '#0f4c81', border: '1px solid #0f4c81',
+            padding: '9px 18px', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '500'
+          }}>📣 Announcement</button>
           <button onClick={() => setComposeModal(true)} style={{
             background: '#0f4c81', color: 'white', border: 'none',
             padding: '9px 18px', borderRadius: '8px', cursor: 'pointer', fontSize: '13px', fontWeight: '500'
@@ -246,6 +258,19 @@ async function fetchClients() {
             </div>
           </div>
         </div>
+      )}
+
+      {announceModal && (
+        <AnnouncementModal
+          clients={allClients}
+          onClose={() => setAnnounceModal(false)}
+          onCreated={count => {
+            setAnnounceModal(false)
+            alert(`${count} announcement draft(s) created! Review and send them below.`)
+            if (tab === 'drafts') fetchMessages()
+            else setTab('drafts') // switching tabs reloads the drafts
+          }}
+        />
       )}
 
       {zoomedImage && (
