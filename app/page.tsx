@@ -313,6 +313,21 @@ export default function HomePage() {
         { text: 'she\'s more patient and can handle waiting without getting upset.', highlight: true },
       ]
     },
+    {
+      photo: '/feedback9.png',
+      name: 'Mother of T.',
+      pull: 'There was a time when she could barely say "I love you." Now, she tells us she loves us without being prompted.',
+      full: [
+        { text: 'As a first-time mother, when we started noticing that something was different about the way T communicated, or rather, her lack of communication, we decided to have her assessed by a developmental pediatrician. [...]\n\n' },
+        { text: 'T has never regressed. If anything, ' },
+        { text: 'the improvements she\'s made over the years have been incredible.', highlight: true },
+        { text: ' And for that, I am beyond grateful to her school and therapists. [...]\n\nWe also paired her schooling with occupational therapy (OT) and speech therapy (ST) at Potentials Therapy Center - Quezon City. We were very consistent with her sessions and never skipped unless she had exams or the weather was particularly bad.\n\nAnd now? ' },
+        { text: 'She\'s SUPER talkative.', highlight: true },
+        { text: '\n\nThere was a time when she could barely say "I love you." Now, ' },
+        { text: 'she tells us she loves us without being prompted.', highlight: true },
+        { text: ' Sometimes, I\'d get random calls from her. She\'s in another room while I\'m working in my home office, and she\'ll call just to tell me that she misses me and that I should stop working. HAHAHAHA! [...]\n\nShe\'s still T. She\'s still learning, growing, and finding her own way of navigating the world. [...] One milestone at a time. ❤️' },
+      ]
+    },
   ]
 
   return (
@@ -615,7 +630,7 @@ export default function HomePage() {
           </div>
           <div style={{ position: 'relative', overflow: 'hidden' }}>
             <div className="team-track">
-              {['/staff1.jpg', '/staff2.jpg', '/staff3.jpg', '/staff1.jpg', '/staff2.jpg', '/staff3.jpg'].map((src, i) => (
+              {['/staff1.jpg', '/staff2.jpg', '/staff3.jpg', '/staff4.jpg', '/staff1.jpg', '/staff2.jpg', '/staff3.jpg', '/staff4.jpg',].map((src, i) => (
                 <div key={i} className="team-photo"><img src={src} alt="Our Team" /></div>
               ))}
             </div>
