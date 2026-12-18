@@ -5,6 +5,16 @@ import { statusLabel, sessionTypeLabel } from '../../lib/labels'
 
 const DAYS = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday']
 
+// "3:00 PM" -> minutes since midnight
+function toMinutes(t) {
+  if (!t) return 0
+  const [time, period] = String(t).trim().split(' ')
+  let [h, m] = time.split(':').map(Number)
+  if (period === 'PM' && h !== 12) h += 12
+  if (period === 'AM' && h === 12) h = 0
+  return h * 60 + (m || 0)
+}
+
 function daysUntil(deadline) {
   if (!deadline) return null
   const d = new Date(deadline)
@@ -121,6 +131,8 @@ export default function TherapistDashboard() {
   const [expandedFeeMonths, setExpandedFeeMonths] = useState(new Set())
   const [uploading, setUploading] = useState(null)
   const [announcements, setAnnouncements] = useState({})
+  const [workHours, setWorkHours] = useState([])     // this therapist's rows from the therapists sheet (one per working day)
+  const [markedSlots, setMarkedSlots] = useState([]) // this therapist's recurring blocked / admin / open-for-decking slots
   const router = useRouter()
 
   useEffect(() => {
@@ -133,12 +145,16 @@ export default function TherapistDashboard() {
   async function initializePage(name) {
     setLoading(true)
     try {
-      const [weeksRes, rRes, aRes] = await Promise.all([
+      const [weeksRes, rRes, aRes, tRes, bRes] = await Promise.all([
         fetch('/api/weeks'),
         fetch('/api/documents'),
-        fetch('/api/announcements')
+        fetch('/api/announcements'),
+        fetch('/api/therapists'),
+        fetch('/api/blocked')
       ])
-      const [weeksJson, rJson, aJson] = await Promise.all([weeksRes.json(), rRes.json(), aRes.json()])
+      const [weeksJson, rJson, aJson, tJson, bJson] = await Promise.all([weeksRes.json(), rRes.json(), aRes.json(), tRes.json(), bRes.json()])
+      if (tJson.success) setWorkHours(tJson.data.filter(t => t.name === name))
+      if (bJson.success) setMarkedSlots(bJson.data.filter(b => b.therapist === name && ['blocked', 'admin', 'open'].includes(b.type)))
 
       if (rJson.success) setReports(rJson.data.filter(r => r.therapist === name))
       if (aJson.success) setAnnouncements(aJson.data)
@@ -325,7 +341,7 @@ export default function TherapistDashboard() {
                 })}
               </div>
 
-              {daySessions.length === 0 ? (
+              {daySessions.length === 0 && !workHours.some(w => w.day === selectedDay) ? (
                 <div style={{ textAlign: 'center', padding: '2rem', color: '#999', fontSize: '13px' }}>
                   No sessions scheduled for {selectedDay}
                 </div>
@@ -349,31 +365,52 @@ export default function TherapistDashboard() {
                       return `${h}:${m.toString().padStart(2, '0')} ${period}`
                     }
 
-                    const sorted = [...daySessions].sort((a, b) => {
-                      const aAbsent = a.status === 'Absent' ? 1 : 0
-                      const bAbsent = b.status === 'Absent' ? 1 : 0
-                      if (aAbsent !== bAbsent) return aAbsent - bAbsent
-                      return parseT(a.time_start) - parseT(b.time_start)
-                    })
-
-                    // Only non-absent sessions for gap detection
-                    const activeSessions = sorted.filter(s => s.status !== 'Absent' && s.status !== 'Cancelled')
-                    const result = []
-
-                    activeSessions.forEach((s, i) => {
-                      // Check gap before this session
-                      if (i > 0) {
-                        const prevEnd = parseT(activeSessions[i - 1].time_end)
-                        const currStart = parseT(s.time_start)
-                        if (currStart > prevEnd) {
-                          result.push({ isFree: true, time_start: formatT(prevEnd), time_end: formatT(currStart) })
-                        }
-                      }
-                      result.push({ ...s, isFree: false })
-                    })
-
-                    // Add separator + absent sessions at the end
+                    // Absent sessions go below the line; No Show stays in its slot
+                    // (the therapist is still paid for it).
+                    const sorted = [...daySessions].sort((a, b) => parseT(a.time_start) - parseT(b.time_start))
+                    const activeSessions = sorted.filter(s => s.status !== 'Absent')
                     const absentSessions = sorted.filter(s => s.status === 'Absent')
+
+                    // Recurring blocked slots for this day, minus any part already taken
+                    // by a session. (Open-for-decking slots are NOT shown here — they're
+                    // listed once in the "My open slots for decking" box instead.)
+                    const sessionRanges = activeSessions.map(s => [parseT(s.time_start), parseT(s.time_end)])
+                    const dayMarks = markedSlots.filter(b => b.day === selectedDay && b.type !== 'open')
+                    const markRows = []
+                    dayMarks.forEach(b => {
+                      let pieces = [[parseT(b.time_start), parseT(b.time_end)]]
+                      sessionRanges.forEach(([ss, se]) => {
+                        pieces = pieces.flatMap(([ps, pe]) => (se <= ps || ss >= pe) ? [[ps, pe]]
+                          : [[ps, Math.min(ss, pe)], [Math.max(se, ps), pe]].filter(([x, y]) => y > x))
+                      })
+                      pieces.forEach(([ps, pe]) => markRows.push({
+                        isMark: true,
+                        start: ps, end: pe, time_start: formatT(ps), time_end: formatT(pe)
+                      }))
+                    })
+
+                    const items = [
+                      ...activeSessions.map(s => ({ ...s, start: parseT(s.time_start), end: parseT(s.time_end) })),
+                      ...markRows
+                    ].sort((a, b) => a.start - b.start)
+
+                    // Free time between items, and from the start to the end of the workday
+                    const work = workHours.find(w => w.day === selectedDay)
+                    const dayStart = work ? parseT(work.time_start) : (items[0]?.start ?? 0)
+                    const dayEnd = work ? parseT(work.time_end) : (items.length ? Math.max(...items.map(x => x.end)) : 0)
+                    const freeRow = (from, to) => ({
+                      isFree: true, time_start: formatT(from), time_end: formatT(to),
+                      becauseAbsent: absentSessions.some(x => parseT(x.time_start) < to && parseT(x.time_end) > from)
+                    })
+                    const result = []
+                    let cursor = dayStart
+                    items.forEach(it => {
+                      if (it.start > cursor) result.push(freeRow(cursor, it.start))
+                      result.push({ ...it, isFree: false })
+                      cursor = Math.max(cursor, it.end)
+                    })
+                    if (dayEnd > cursor) result.push(freeRow(cursor, dayEnd))
+
                     if (absentSessions.length > 0) {
                       result.push({ isSeparator: true })
                       absentSessions.forEach(s => result.push({ ...s, isFree: false }))
@@ -384,7 +421,7 @@ export default function TherapistDashboard() {
                         display: 'flex', alignItems: 'center', gap: '8px', margin: '4px 0' 
                       }}>
                         <div style={{ flex: 1, height: '2px', background: '#E06666' }} />
-                        <span style={{ fontSize: '10px', color: '#E06666', fontWeight: '500', whiteSpace: 'nowrap' }}>Absent</span>
+                        <span style={{ fontSize: '10px', color: '#C0392B', fontWeight: '500', whiteSpace: 'nowrap' }}>Absent</span>
                         <div style={{ flex: 1, height: '2px', background: '#E06666' }} />
                       </div>
                     ) : s.isFree ? (
@@ -396,15 +433,23 @@ export default function TherapistDashboard() {
                         <div style={{ fontSize: '11px', color: '#aaa', whiteSpace: 'nowrap', minWidth: '90px' }}>
                           {s.time_start} – {s.time_end}
                         </div>
-                        <div style={{ fontSize: '12px', color: '#bbb', fontStyle: 'italic' }}>Free</div>
+                        <div style={{ fontSize: '12px', color: '#999', fontStyle: 'italic' }}>Free{s.becauseAbsent && <span style={{ fontStyle: 'normal' }}> · client absent</span>}</div>
+                      </div>
+                    ) : s.isMark ? (
+                      <div key={`blocked-${i}`} style={{
+                        display: 'flex', alignItems: 'center', gap: '10px',
+                        padding: '8px 14px', borderRadius: '8px', background: '#EEEEEE', border: '1px solid #D4D4D4'
+                      }}>
+                        <div style={{ fontSize: '11px', color: '#666', whiteSpace: 'nowrap', minWidth: '90px' }}>{s.time_start} – {s.time_end}</div>
+                        <div style={{ fontSize: '12px', color: '#444' }}>Blocked</div>
                       </div>
                     ) : (
+
                       <div key={i} style={{
                         display: 'flex', justifyContent: 'space-between', alignItems: 'center',
                         padding: '10px 14px', borderRadius: '8px',
-                        background: s.status === 'Absent' ? '#F4CCCC' : s.status === 'Cancelled' ? '#f8f8f8' : s.status === 'Pencil' ? '#FFFBE6' : s.status === 'Present' ? '#D9EAD3' : '#E6F1FB',
-                        border: `1px solid ${s.status === 'Absent' ? '#E06666' : s.status === 'Cancelled' ? '#e0e0e0' : s.status === 'Pencil' ? '#FFD666' : s.status === 'Present' ? '#6AA84F' : '#B5D4F4'}`,
-                        opacity: s.status === 'Cancelled' ? 0.6 : 1
+                        background: s.status === 'Absent' ? '#F4CCCC' : s.status === 'Cancelled' ? '#FCE5CD' : s.status === 'Pencil' ? '#FFFBE6' : s.status === 'Present' ? '#D9EAD3' : '#E6F1FB',
+                        border: `1px solid ${s.status === 'Absent' ? '#E06666' : s.status === 'Cancelled' ? '#E69138' : s.status === 'Pencil' ? '#FFD666' : s.status === 'Present' ? '#6AA84F' : '#B5D4F4'}`
                       }}>
                         <div>
                           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
@@ -421,8 +466,8 @@ export default function TherapistDashboard() {
                         </div>
                         <span style={{
                           fontSize: '11px', padding: '3px 10px', borderRadius: '10px', fontWeight: '500',
-                          background: s.status === 'Present' ? '#EAF3DE' : s.status === 'Absent' ? '#FCEBEB' : s.status === 'Cancelled' ? '#F1EFE8' : '#E6F1FB',
-                          color: s.status === 'Present' ? '#27500A' : s.status === 'Absent' ? '#791F1F' : s.status === 'Cancelled' ? '#5F5E5A' : '#0C447C'
+                          background: s.status === 'Present' ? '#EAF3DE' : s.status === 'Absent' ? '#FCEBEB' : s.status === 'Cancelled' ? '#FFF3E6' : '#E6F1FB',
+                          color: s.status === 'Present' ? '#27500A' : s.status === 'Absent' ? '#791F1F' : s.status === 'Cancelled' ? '#7F3F00' : '#0C447C'
                         }}>{statusLabel(s.status)}</span>
                       </div>
                     ))
@@ -694,15 +739,41 @@ export default function TherapistDashboard() {
           )
         })()}
 
+        {activeTab === 'schedule' && markedSlots.some(b => b.type === 'open') && (
+          <div style={{ marginTop: '1rem', background: 'white', border: '1px solid #AFA9EC', borderRadius: '12px', padding: '14px 16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
+              <div style={{ fontSize: '14px', fontWeight: '600', color: '#3C3489' }}>Slots open for new clients / decking</div>
+            </div>
+            <div style={{ fontSize: '12px', color: '#666', marginBottom: '10px', lineHeight: '1.5' }}>
+              Should you like to make changes to these slots, let admin know through your group chat.
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '8px' }}>
+              {markedSlots
+                .filter(b => b.type === 'open')
+                .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || toMinutes(a.time_start) - toMinutes(b.time_start))
+                .map(b => (
+                  <div key={b.id} style={{ background: '#EEEDFE', border: '1px solid #7F77DD', borderRadius: '8px', padding: '8px 12px' }}>
+                    <div style={{ fontSize: '13px', fontWeight: '600', color: '#3C3489' }}>{b.day}</div>
+                    <div style={{ fontSize: '13px', color: '#222' }}>{b.time_start} – {b.time_end}</div>
+                    {b.label && <div style={{ fontSize: '11px', color: '#555', fontStyle: 'italic' }}>{b.label}</div>}
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
         <div style={{ marginTop: '1rem', padding: '12px 14px', background: '#f8f9fa', borderRadius: '8px', border: '1px solid #e0e0e0' }}>
         <div style={{ fontSize: '11px', fontWeight: '500', color: '#666', marginBottom: '8px' }}>Color guide</div>
+
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px' }}>
           {[
             { bg: '#FFFBE6', border: '#FFD666', label: 'Pencil — tentative' },
             { bg: '#E6F1FB', border: '#B5D4F4', label: 'Scheduled/Confirmed' },
             { bg: '#D9EAD3', border: '#6AA84F', label: 'Present' },
             { bg: '#F4CCCC', border: '#E06666', label: 'Absent' },
-            { bg: '#f8f8f8', border: '#e0e0e0', label: 'Cancelled/No Show' },
+            { bg: '#FCE5CD', border: '#E69138', label: 'No Show' },
+            { bg: '#EEEEEE', border: '#D4D4D4', label: 'Blocked' },
+            { bg: '#f8f9fa', border: '#ddd', label: 'Free' },
           ].map((c, i) => (
             <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <div style={{ width: '14px', height: '14px', borderRadius: '3px', background: c.bg, border: `1px solid ${c.border}`, flexShrink: 0 }} />
