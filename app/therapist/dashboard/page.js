@@ -15,6 +15,45 @@ function toMinutes(t) {
   return h * 60 + (m || 0)
 }
 
+// minutes since midnight -> "3:00 PM"
+function fromMinutes(min) {
+  let h = Math.floor(min / 60)
+  const m = min % 60
+  const period = h >= 12 ? 'PM' : 'AM'
+  h = h % 12 || 12
+  return `${h}:${String(m).padStart(2, '0')} ${period}`
+}
+
+// Recurring open slots: work hours minus regular (Master Template) sessions
+// minus blocked/admin slots, keeping free stretches of 1 hour or more —
+// the same rule as the admin's "Available slots". A slot admin marked
+// "Open for decking" adds its note.
+function computeOpenSlots(workHours, masterSlots, markedSlots) {
+  const slots = []
+  DAYS.forEach(day => {
+    const work = workHours.find(w => w.day === day)
+    if (!work) return
+    const taken = [
+      ...masterSlots.filter(m => m.day === day),
+      ...markedSlots.filter(b => b.day === day && b.type !== 'open')
+    ].map(x => [toMinutes(x.time_start), toMinutes(x.time_end)]).sort((a, b) => a[0] - b[0])
+    const notes = markedSlots.filter(b => b.day === day && b.type === 'open')
+    const end = toMinutes(work.time_end)
+    let cursor = toMinutes(work.time_start)
+    const addGap = (from, to) => {
+      if (to - from < 60) return
+      const note = notes.find(n => toMinutes(n.time_start) < to && toMinutes(n.time_end) > from)?.label || ''
+      slots.push({ key: `${day}-${from}`, day, time_start: fromMinutes(from), time_end: fromMinutes(to), label: note })
+    }
+    taken.forEach(([ts, te]) => {
+      if (ts > cursor) addGap(cursor, Math.min(ts, end))
+      cursor = Math.max(cursor, te)
+    })
+    if (end > cursor) addGap(cursor, end)
+  })
+  return slots
+}
+
 function daysUntil(deadline) {
   if (!deadline) return null
   const d = new Date(deadline)
@@ -133,6 +172,7 @@ export default function TherapistDashboard() {
   const [announcements, setAnnouncements] = useState({})
   const [workHours, setWorkHours] = useState([])     // this therapist's rows from the therapists sheet (one per working day)
   const [markedSlots, setMarkedSlots] = useState([]) // this therapist's recurring blocked / admin / open-for-decking slots
+  const [masterSlots, setMasterSlots] = useState([]) // this therapist's regular weekly sessions (Master Template)
   const router = useRouter()
 
   useEffect(() => {
@@ -145,14 +185,16 @@ export default function TherapistDashboard() {
   async function initializePage(name) {
     setLoading(true)
     try {
-      const [weeksRes, rRes, aRes, tRes, bRes] = await Promise.all([
+      const [weeksRes, rRes, aRes, tRes, bRes, mRes] = await Promise.all([
         fetch('/api/weeks'),
         fetch('/api/documents'),
         fetch('/api/announcements'),
         fetch('/api/therapists'),
-        fetch('/api/blocked')
+        fetch('/api/blocked'),
+        fetch('/api/master')
       ])
-      const [weeksJson, rJson, aJson, tJson, bJson] = await Promise.all([weeksRes.json(), rRes.json(), aRes.json(), tRes.json(), bRes.json()])
+      const [weeksJson, rJson, aJson, tJson, bJson, mJson] = await Promise.all([weeksRes.json(), rRes.json(), aRes.json(), tRes.json(), bRes.json(), mRes.json()])
+      if (mJson.success) setMasterSlots(mJson.data.filter(m => m.therapist === name))
       if (tJson.success) setWorkHours(tJson.data.filter(t => t.name === name))
       if (bJson.success) setMarkedSlots(bJson.data.filter(b => b.therapist === name && ['blocked', 'admin', 'open'].includes(b.type)))
 
@@ -739,7 +781,7 @@ export default function TherapistDashboard() {
           )
         })()}
 
-        {activeTab === 'schedule' && markedSlots.some(b => b.type === 'open') && (
+        {activeTab === 'schedule' && computeOpenSlots(workHours, masterSlots, markedSlots).length > 0 && (
           <div style={{ marginTop: '1rem', background: 'white', border: '1px solid #AFA9EC', borderRadius: '12px', padding: '14px 16px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '6px', marginBottom: '4px' }}>
               <div style={{ fontSize: '14px', fontWeight: '600', color: '#3C3489' }}>Slots open for new clients / decking</div>
@@ -748,11 +790,9 @@ export default function TherapistDashboard() {
               Should you like to make changes to these slots, let admin know through your group chat.
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))', gap: '8px' }}>
-              {markedSlots
-                .filter(b => b.type === 'open')
-                .sort((a, b) => DAYS.indexOf(a.day) - DAYS.indexOf(b.day) || toMinutes(a.time_start) - toMinutes(b.time_start))
+              {computeOpenSlots(workHours, masterSlots, markedSlots)
                 .map(b => (
-                  <div key={b.id} style={{ background: '#EEEDFE', border: '1px solid #7F77DD', borderRadius: '8px', padding: '8px 12px' }}>
+                  <div key={b.key} style={{ background: '#EEEDFE', border: '1px solid #7F77DD', borderRadius: '8px', padding: '8px 12px' }}>
                     <div style={{ fontSize: '13px', fontWeight: '600', color: '#3C3489' }}>{b.day}</div>
                     <div style={{ fontSize: '13px', color: '#222' }}>{b.time_start} – {b.time_end}</div>
                     {b.label && <div style={{ fontSize: '11px', color: '#555', fontStyle: 'italic' }}>{b.label}</div>}
